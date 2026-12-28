@@ -1,6 +1,7 @@
 
 import { Routes, Route } from "react-router-dom";
 import MainLayout from "../components/layout/MainLayout";
+import HomePage from "../pages/HomePage";
 
 const Placeholder = ({ title }: { title: string }) => {
   return (
@@ -15,10 +16,7 @@ const AppRoutes = () => {
   return (
     <Routes>
       <Route element={<MainLayout />}>
-        <Route
-          path="/"
-          element={<Placeholder title="Welcome to ServiceX" />}
-        />
+        <Route path="/" element={<HomePage />} />
 
         <Route
           path="/services"
