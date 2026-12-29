@@ -1,1144 +1,619 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
-import axios from 'axios';
-import api from '../services/api';
+import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
 
-interface Conversation {
+type Message = {
   id: string;
-  participantIds?: string[];
-  participantName?: string;
-  listingId?: string;
-  listingTitle?: string;
-  lastMessagePreview?: string;
-  lastMessage?: string;
-  updatedAt?: string;
-  createdAt?: string;
-}
-
-interface Message {
-  id: string;
-  conversationId: string;
-  senderId: string;
-  content: string;
-  read: boolean;
-  createdAt: string;
-}
-
-interface LocalAttachment {
-  name: string;
-  type: string;
-  size: number;
-  dataUrl: string;
-}
-
-interface LocationState {
-  conversationId?: string;
-}
-
-type InboxFilter = 'ALL' | 'ACTIVE';
-
-const QUICK_REPLIES = [
-  'Is this still available?',
-  'When are you available?',
-  'Thank you for the quick reply!',
-];
-
-const ATTACHMENTS_STORAGE_KEY = 'servicex_message_attachments';
-const MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024; // 2 MB
-
-const loadStoredAttachments = (): Record<string, LocalAttachment> => {
-  try {
-    const raw = localStorage.getItem(ATTACHMENTS_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : {};
-  } catch {
-    return {};
-  }
+  text: string;
+  time: string;
+  fromMe?: boolean;
 };
 
+type Thread = {
+  id: string;
+  name: string;
+  avatarText: string;
+  listingId: string;
+  preview: string;
+  tag: string;
+  time: string;
+  unread: number;
+  messages: Message[];
+};
+
+const INITIAL_THREADS: Thread[] = [
+  {
+    id: '1',
+    name: 'User 1',
+    avatarText: '1',
+    listingId: '6b31ea6eb6ab...',
+    preview: 'Hi, is this listing still available?',
+    tag: 'Marketplace Chat',
+    time: '1:57 PM',
+    unread: 1,
+    messages: [
+      { id: 'm1', text: 'hi', time: '1:55 PM' },
+      { id: 'm2', text: 'bgdf', time: '1:55 PM' },
+      { id: 'm3', text: 'Hi, is this listing still available?', time: '1:57 PM' },
+    ],
+  },
+];
+
 const Messages: React.FC = () => {
-  const location = useLocation();
-  const navigate = useNavigate();
-  const state = (location.state as LocationState | null) || {};
+  const [threads, setThreads] = useState<Thread[]>(INITIAL_THREADS);
+  const [selectedId, setSelectedId] = useState<string>('1');
+  const [activeTab, setActiveTab] = useState<'inbox' | 'all' | 'active'>('inbox');
+  const [search, setSearch] = useState<string>('');
+  const [draft, setDraft] = useState<string>('');
 
-  const [currentUserId, setCurrentUserId] = useState<string>('');
-  const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(state.conversationId || null);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [newMessage, setNewMessage] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [inboxFilter, setInboxFilter] = useState<InboxFilter>('ALL');
-  const [showTemplates, setShowTemplates] = useState(false);
-  const [pendingAttachment, setPendingAttachment] = useState<LocalAttachment | null>(null);
-  const [attachmentsMap, setAttachmentsMap] = useState<Record<string, LocalAttachment>>(() =>
-    loadStoredAttachments()
+  const selectedThread = threads.find((t) => t.id === selectedId) || threads[0];
+
+  const filteredThreads = threads.filter(
+    (t) =>
+      t.name.toLowerCase().includes(search.toLowerCase()) ||
+      t.preview.toLowerCase().includes(search.toLowerCase())
   );
-  const [loadingConvs, setLoadingConvs] = useState(true);
-  const [loadingMsgs, setLoadingMsgs] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState('');
 
-  const bottomRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const handleSend = () => {
+    const text = draft.trim();
+    if (!text || !selectedThread) return;
 
-  useEffect(() => {
-    const init = async () => {
-      try {
-        const [meResult, convResult] = await Promise.allSettled([
-          api.get('/api/users/me'),
-          api.get('/api/conversations'),
-        ]);
-
-        if (meResult.status === 'fulfilled' && meResult.value.data?.id) {
-          setCurrentUserId(meResult.value.data.id);
-        }
-
-        if (convResult.status === 'fulfilled') {
-          const data = convResult.value.data;
-          const list: Conversation[] = Array.isArray(data) ? data : data?.content || [];
-          setConversations(list);
-
-          if (state.conversationId && list.some((c) => c.id === state.conversationId)) {
-            setSelectedId(state.conversationId);
-          } else if (list.length > 0 && !selectedId) {
-            setSelectedId(list[0].id);
-          }
-        } else if (axios.isAxiosError(convResult.reason)) {
-          setError(
-            convResult.reason.response?.data?.message || 'Unable to load conversations.'
-          );
-        } else {
-          setError('Unable to load conversations.');
-        }
-      } finally {
-        setLoadingConvs(false);
-      }
-    };
-
-    init();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.conversationId]);
-
-  useEffect(() => {
-    if (!selectedId) return;
-
-    const loadMessages = async () => {
-      setLoadingMsgs(true);
-      setError('');
-      try {
-        const res = await api.get(`/api/conversations/${selectedId}/messages`);
-        const list: Message[] = Array.isArray(res.data) ? res.data : [];
-        setMessages(list);
-
-        api.patch(`/api/conversations/${selectedId}/read`).catch(() => {});
-      } catch (err) {
-        if (axios.isAxiosError(err)) {
-          setError(err.response?.data?.message || 'Unable to load messages.');
-        } else {
-          setError('Unable to load messages.');
-        }
-      } finally {
-        setLoadingMsgs(false);
-      }
-    };
-
-    loadMessages();
-  }, [selectedId]);
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
-
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    if (file.size > MAX_FILE_SIZE_BYTES) {
-      setError('File is too large. Please select a file smaller than 2 MB.');
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      setError('');
-      setPendingAttachment({
-        name: file.name,
-        type: file.type || 'application/octet-stream',
-        size: file.size,
-        dataUrl: String(reader.result || ''),
-      });
-    };
-    reader.onerror = () => {
-      setError('Failed to read the selected file.');
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleSend = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const trimmed = newMessage.trim();
-    if (!selectedId || (!trimmed && !pendingAttachment) || sending) return;
-
-    const payloadContent =
-      trimmed && pendingAttachment
-        ? `${trimmed}\n[Attachment: ${pendingAttachment.name}]`
-        : trimmed || `[Attachment: ${pendingAttachment?.name}]`;
-
-    setSending(true);
-    setError('');
-    try {
-      const res = await api.post(`/api/conversations/${selectedId}/messages`, {
-        content: payloadContent.slice(0, 2000),
-      });
-      const saved: Message = res.data;
-
-      if (pendingAttachment && saved?.id) {
-        const updated = { ...attachmentsMap, [saved.id]: pendingAttachment };
-        setAttachmentsMap(updated);
-        try {
-          localStorage.setItem(ATTACHMENTS_STORAGE_KEY, JSON.stringify(updated));
-        } catch {
-          setError('Message sent, but browser storage is full for saving the file preview.');
-        }
-      }
-
-      setMessages((prev) => [...prev, saved]);
-      setNewMessage('');
-      setPendingAttachment(null);
-      setShowTemplates(false);
-
-      const preview =
-        payloadContent.length > 100
-          ? `${payloadContent.slice(0, 100)}...`
-          : payloadContent;
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === selectedId
-            ? { ...c, lastMessagePreview: preview, updatedAt: saved.createdAt }
-            : c
-        )
-      );
-    } catch (err) {
-      if (axios.isAxiosError(err)) {
-        setError(err.response?.data?.message || 'Failed to send message.');
-      } else {
-        setError('Failed to send message.');
-      }
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const getConversationTitle = (c: Conversation) => {
-    if (c.participantName) return c.participantName;
-    if (c.participantIds && c.participantIds.length > 0) {
-      const other = c.participantIds.find((pid) => pid !== currentUserId) || c.participantIds[0];
-      return `User ${other.slice(0, 8)}...`;
-    }
-    return `Conversation ${c.id.slice(0, 8)}...`;
-  };
-
-  const getInitials = (label: string) => {
-    const clean = label.replace(/^User\s+/i, '').trim();
-    return clean.slice(0, 2).toUpperCase();
-  };
-
-  const formatTime = (iso?: string) => {
-    if (!iso) return '';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return '';
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  };
-
-  const formatCardDate = (iso?: string) => {
-    if (!iso) return '';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return '';
-    return d.toLocaleString([], {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-      hour: '2-digit',
+    const now = new Date().toLocaleTimeString([], {
+      hour: 'numeric',
       minute: '2-digit',
     });
-  };
 
-  const formatFileSize = (bytes: number) => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  };
+    const newMessage: Message = {
+      id: String(Date.now()),
+      text,
+      time: now,
+      fromMe: true,
+    };
 
-  const renderAttachment = (att: LocalAttachment) => {
-    if (att.type.startsWith('image/')) {
-      return (
-        <a
-          href={att.dataUrl}
-          download={att.name}
-          style={styles.attachmentImageLink}
-          title={`Download ${att.name}`}
-        >
-          <img src={att.dataUrl} alt={att.name} style={styles.attachmentImage} />
-          <span style={styles.attachmentCaption}>{att.name}</span>
-        </a>
-      );
-    }
-
-    return (
-      <a href={att.dataUrl} download={att.name} style={styles.attachmentFileCard}>
-        <span>📎</span>
-        <div style={{ minWidth: 0 }}>
-          <div style={styles.attachmentFileName}>{att.name}</div>
-          <div style={styles.attachmentFileSize}>{formatFileSize(att.size)}</div>
-        </div>
-      </a>
+    setThreads((prev) =>
+      prev.map((t) =>
+        t.id === selectedThread.id
+          ? {
+              ...t,
+              preview: text,
+              time: now,
+              unread: 0,
+              messages: [...t.messages, newMessage],
+            }
+          : t
+      )
     );
+    setDraft('');
   };
 
-  const filteredConversations = useMemo(() => {
-    return conversations.filter((c) => {
-      if (inboxFilter === 'ACTIVE' && !(c.lastMessagePreview || c.lastMessage)) {
-        return false;
-      }
-      if (!searchQuery.trim()) return true;
-      const q = searchQuery.toLowerCase();
-      const title = getConversationTitle(c).toLowerCase();
-      const preview = (c.lastMessagePreview || c.lastMessage || '').toLowerCase();
-      const listing = (c.listingTitle || '').toLowerCase();
-      return title.includes(q) || preview.includes(q) || listing.includes(q);
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversations, searchQuery, inboxFilter, currentUserId]);
-
-  const activeConversation = conversations.find((c) => c.id === selectedId) || null;
-  const activeCount = conversations.filter((c) => c.lastMessagePreview || c.lastMessage).length;
-  const canSend = !sending && (newMessage.trim().length > 0 || pendingAttachment !== null);
+  const handleTemplate = () => {
+    setDraft('Hi! Yes, this listing is still available. How can I help you?');
+  };
 
   return (
-    <div style={styles.pageBg}>
-      {error && <div style={styles.errorBanner}>{error}</div>}
-
-      <div style={styles.appShell}>
+    <div style={styles.page}>
+      <div style={styles.layout}>
         {/* Left Sidebar */}
         <aside style={styles.sidebar}>
-          <div style={styles.brandRow}>
-            <div style={styles.brandMark}>S</div>
-            <span style={styles.brandText}>ServiceX</span>
+          <div>
+            <div style={styles.brandRow}>
+              <span style={styles.brandBadge}>S</span>
+              <span style={styles.brandName}>ServiceX</span>
+            </div>
+
+            <Link to="/services" style={styles.browseBtn}>
+              Browse Listings
+            </Link>
+
+            <div style={styles.sectionLabel}>MESSAGES</div>
+
+            <nav style={styles.sideNav} aria-label="Message folders">
+              <button
+                type="button"
+                onClick={() => setActiveTab('inbox')}
+                style={{
+                  ...styles.sideNavItem,
+                  ...(activeTab === 'inbox' ? styles.sideNavItemActive : {}),
+                }}
+              >
+                <span>Inbox</span>
+                <span
+                  style={{
+                    ...styles.badge,
+                    ...(activeTab === 'inbox' ? styles.badgeActive : {}),
+                  }}
+                >
+                  {threads.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('all')}
+                style={{
+                  ...styles.sideNavItem,
+                  ...(activeTab === 'all' ? styles.sideNavItemActive : {}),
+                }}
+              >
+                <span>All Chats</span>
+                <span style={styles.countText}>{threads.length}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('active')}
+                style={{
+                  ...styles.sideNavItem,
+                  ...(activeTab === 'active' ? styles.sideNavItemActive : {}),
+                }}
+              >
+                <span>Active Threads</span>
+                <span style={styles.countText}>{threads.length}</span>
+              </button>
+            </nav>
           </div>
-
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            style={styles.browseBtn}
-          >
-            Browse Listings
-          </button>
-
-          <div style={styles.navSectionLabel}>Messages</div>
-          <div style={styles.navActivePill}>
-            <span>Inbox</span>
-            <span style={styles.badgeActive}>{conversations.length}</span>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setInboxFilter('ALL')}
-            style={{
-              ...styles.navSubItem,
-              color: inboxFilter === 'ALL' ? '#1D4ED8' : '#475569',
-              fontWeight: inboxFilter === 'ALL' ? 600 : 500,
-            }}
-          >
-            <span>All Chats</span>
-            <span style={styles.badgeMuted}>{conversations.length}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setInboxFilter('ACTIVE')}
-            style={{
-              ...styles.navSubItem,
-              color: inboxFilter === 'ACTIVE' ? '#1D4ED8' : '#475569',
-              fontWeight: inboxFilter === 'ACTIVE' ? 600 : 500,
-            }}
-          >
-            <span>Active Threads</span>
-            <span style={styles.badgeMuted}>{activeCount}</span>
-          </button>
 
           <div style={styles.sidebarFooter}>
-            <button
-              type="button"
-              onClick={() => navigate('/dashboard')}
-              style={styles.footerLink}
-            >
+            <Link to="/dashboard" style={styles.footerLink}>
               Dashboard
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/profile')}
-              style={styles.footerLink}
-            >
+            </Link>
+            <Link to="/profile" style={styles.footerLink}>
               Profile
-            </button>
+            </Link>
           </div>
         </aside>
 
-        {/* Middle Conversation List */}
-        <section style={styles.listPane}>
-          <div style={styles.listHeader}>
-            <h3 style={styles.listTitle}>
-              {inboxFilter === 'ALL' ? 'Inbox' : 'Active Threads'}
-            </h3>
-            <span style={styles.filterTag}>Filter</span>
+        {/* Middle Thread List */}
+        <section style={styles.inboxCard} aria-label="Inbox">
+          <div style={styles.inboxHeader}>
+            <h2 style={styles.inboxTitle}>Inbox</h2>
+            <button type="button" style={styles.filterBtn}>
+              Filter
+            </button>
           </div>
 
-          <div style={styles.searchRow}>
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search user or message..."
-              style={styles.searchInput}
-            />
-          </div>
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search user or message..."
+            style={styles.searchInput}
+          />
 
-          <div style={styles.convScroll}>
-            {loadingConvs ? (
-              <p style={styles.emptyText}>Loading conversations...</p>
-            ) : filteredConversations.length === 0 ? (
-              <div style={styles.emptyBox}>
-                <p style={styles.emptyText}>No conversations found.</p>
+          <div style={styles.threadList}>
+            {filteredThreads.map((thread) => {
+              const isSelected = thread.id === selectedThread?.id;
+              return (
                 <button
+                  key={thread.id}
                   type="button"
-                  onClick={() => navigate('/')}
-                  style={styles.emptyActionBtn}
+                  onClick={() => setSelectedId(thread.id)}
+                  style={{
+                    ...styles.threadItem,
+                    ...(isSelected ? styles.threadItemActive : {}),
+                  }}
                 >
-                  Browse Listings
-                </button>
-              </div>
-            ) : (
-              filteredConversations.map((c) => {
-                const isSelected = selectedId === c.id;
-                const title = getConversationTitle(c);
-                return (
-                  <div
-                    key={c.id}
-                    onClick={() => setSelectedId(c.id)}
-                    style={{
-                      ...styles.convCard,
-                      backgroundColor: isSelected ? '#EEF4FF' : '#FFFFFF',
-                      borderColor: isSelected ? '#BFDBFE' : '#E5E7EB',
-                    }}
-                  >
-                    <div style={styles.convCardTop}>
-                      <div
-                        style={{
-                          ...styles.avatarCircle,
-                          backgroundColor: isSelected ? '#22C55E' : '#3B82F6',
-                        }}
-                      >
-                        {getInitials(title)}
-                      </div>
-                      <div style={styles.convTitleWrap}>
-                        <div style={styles.convName}>{title}</div>
-                        {c.listingTitle && (
-                          <div style={styles.convListing}>{c.listingTitle}</div>
-                        )}
-                      </div>
-                    </div>
-
-                    <div style={styles.convPreview}>
-                      {c.lastMessagePreview || c.lastMessage || 'No messages yet — say hello!'}
-                    </div>
-
-                    <div style={styles.convMetaRow}>
-                      <span style={styles.convSenderLabel}>Marketplace Chat</span>
-                      <span style={styles.convDate}>
-                        {formatCardDate(c.updatedAt || c.createdAt)}
-                      </span>
-                    </div>
+                  <div style={styles.threadTop}>
+                    <span style={styles.avatar}>{thread.avatarText}</span>
+                    <span style={styles.threadName}>{thread.name}</span>
                   </div>
-                );
-              })
-            )}
+                  <div style={styles.threadPreview}>{thread.preview}</div>
+                  <div style={styles.threadMeta}>
+                    <span style={styles.threadTag}>{thread.tag}</span>
+                    <span style={styles.threadTime}>{thread.time}</span>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </section>
 
-        {/* Right Chat Area */}
-        <main style={styles.chatPane}>
-          <div style={styles.chatHeader}>
-            <div>
-              <div style={styles.chatHeaderTitle}>
-                {activeConversation
-                  ? getConversationTitle(activeConversation)
-                  : 'Select a conversation'}
-              </div>
-              {activeConversation?.listingId && (
-                <div style={styles.chatHeaderSub}>
-                  Listing ID: {activeConversation.listingId.slice(0, 12)}...
+        {/* Right Chat Window */}
+        <section style={styles.chatCard} aria-label="Conversation">
+          {selectedThread && (
+            <>
+              <div style={styles.chatHeader}>
+                <h2 style={styles.chatTitle}>{selectedThread.name}</h2>
+                <div style={styles.listingId}>
+                  Listing ID: {selectedThread.listingId}
                 </div>
-              )}
-            </div>
-          </div>
-
-          <div style={styles.messagesScroll}>
-            {!selectedId ? (
-              <div style={styles.centerEmpty}>
-                Select a conversation on the left to view messages.
               </div>
-            ) : loadingMsgs ? (
-              <div style={styles.centerEmpty}>Loading messages...</div>
-            ) : messages.length === 0 ? (
-              <div style={styles.centerEmpty}>No messages yet. Say hello!</div>
-            ) : (
-              <>
-                <div style={styles.datePillWrap}>
-                  <span style={styles.datePill}>Today</span>
-                </div>
 
-                {messages.map((m) => {
-                  const isMine = currentUserId ? m.senderId === currentUserId : false;
-                  const attachment = attachmentsMap[m.id];
+              <div style={styles.messagesArea}>
+                <div style={styles.datePill}>Today</div>
 
-                  if (isMine) {
-                    return (
-                      <div key={m.id} style={styles.outgoingCard}>
-                        <div style={styles.outgoingHeader}>
-                          <span style={styles.outgoingAvatar}>Y</span>
-                          <span style={styles.outgoingName}>You</span>
-                        </div>
-                        <div style={styles.outgoingBody}>
-                          <div style={styles.msgText}>{m.content}</div>
-                          {attachment && renderAttachment(attachment)}
-                          <div style={styles.msgTime}>
-                            {formatTime(m.createdAt)}
-                            {m.read ? ' • Read' : ' • Sent'}
-                          </div>
-                        </div>
+                <div style={styles.messagesStack}>
+                  {selectedThread.messages.map((msg) => (
+                    <div
+                      key={msg.id}
+                      style={{
+                        ...styles.bubble,
+                        ...(msg.fromMe ? styles.bubbleMe : styles.bubbleOther),
+                      }}
+                    >
+                      <div style={styles.bubbleText}>{msg.text}</div>
+                      <div
+                        style={{
+                          ...styles.bubbleTime,
+                          color: msg.fromMe ? '#FFE4D6' : '#64748B',
+                        }}
+                      >
+                        {msg.time}
                       </div>
-                    );
-                  }
-
-                  return (
-                    <div key={m.id} style={styles.incomingCard}>
-                      <div style={styles.msgText}>{m.content}</div>
-                      {attachment && renderAttachment(attachment)}
-                      <div style={styles.msgTime}>{formatTime(m.createdAt)}</div>
                     </div>
-                  );
-                })}
-              </>
-            )}
-            <div ref={bottomRef} />
-          </div>
+                  ))}
+                </div>
+              </div>
 
-          {selectedId && (
-            <div style={styles.composerOuter}>
-              <form onSubmit={handleSend} style={styles.composerBox}>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*,.pdf,.doc,.docx,.txt"
-                  onChange={handleFileSelect}
-                  style={{ display: 'none' }}
-                />
-
-                <div style={styles.composerToolbar}>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    style={styles.toolbarBtn}
-                  >
-                    📎 Attach Files
+              <div style={styles.composer}>
+                <div style={styles.composerTools}>
+                  <button type="button" style={styles.toolBtn}>
+                    Attach Files
                   </button>
                   <button
                     type="button"
-                    onClick={() => setShowTemplates((prev) => !prev)}
-                    style={styles.toolbarBtn}
+                    onClick={handleTemplate}
+                    style={styles.toolBtn}
                   >
                     Reply from Template
                   </button>
                 </div>
 
-                {pendingAttachment && (
-                  <div style={styles.pendingChip}>
-                    <span style={styles.pendingText}>
-                      📎 {pendingAttachment.name} ({formatFileSize(pendingAttachment.size)})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setPendingAttachment(null)}
-                      style={styles.removeChipBtn}
-                      title="Remove attachment"
-                    >
-                      ×
-                    </button>
-                  </div>
-                )}
-
-                {showTemplates && (
-                  <div style={styles.templatesRow}>
-                    {QUICK_REPLIES.map((tpl) => (
-                      <button
-                        key={tpl}
-                        type="button"
-                        onClick={() => {
-                          setNewMessage(tpl);
-                          setShowTemplates(false);
-                        }}
-                        style={styles.templateChip}
-                      >
-                        {tpl}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
                 <textarea
-                  rows={2}
-                  maxLength={2000}
-                  value={newMessage}
-                  onChange={(e) => setNewMessage(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      e.currentTarget.form?.requestSubmit();
-                    }
-                  }}
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value.slice(0, 2000))}
                   placeholder="Reply..."
-                  style={styles.composerInput}
-                  disabled={sending}
+                  rows={3}
+                  style={styles.textarea}
                 />
 
                 <div style={styles.composerFooter}>
-                  <span style={styles.charCount}>{newMessage.length}/2000</span>
+                  <span style={styles.charCount}>{draft.length}/2000</span>
                   <button
-                    type="submit"
-                    disabled={!canSend}
-                    style={{
-                      ...styles.sendBtn,
-                      opacity: canSend ? 1 : 0.55,
-                    }}
+                    type="button"
+                    onClick={handleSend}
+                    style={styles.sendBtn}
                   >
-                    {sending ? 'Sending...' : 'Send ➤'}
+                    Send ➤
                   </button>
                 </div>
-              </form>
-            </div>
+              </div>
+            </>
           )}
-        </main>
+        </section>
       </div>
     </div>
   );
 };
 
 const styles: Record<string, React.CSSProperties> = {
-  pageBg: {
-    backgroundColor: '#F3F6FA',
-    minHeight: 'calc(100vh - 120px)',
-    padding: '20px',
+  page: {
+    minHeight: 'calc(100vh - 64px)',
+    backgroundColor: '#FAF9F6',
+    padding: '22px 24px 32px',
     boxSizing: 'border-box',
+    fontFamily:
+      'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    color: '#16302B',
   },
-  errorBanner: {
-    maxWidth: '1240px',
-    margin: '0 auto 12px',
-    backgroundColor: '#FEF2F2',
-    color: '#DC2626',
-    border: '1px solid #FECACA',
-    padding: '10px 14px',
-    borderRadius: '8px',
-    fontSize: '13px',
-  },
-  appShell: {
-    maxWidth: '1240px',
+  layout: {
+    maxWidth: '1320px',
     margin: '0 auto',
     display: 'grid',
-    gridTemplateColumns: '215px 330px 1fr',
-    backgroundColor: '#FFFFFF',
-    borderRadius: '14px',
-    border: '1px solid #E2E8F0',
-    boxShadow: '0 8px 28px rgba(15, 23, 42, 0.06)',
-    overflow: 'hidden',
-    height: '640px',
+    gridTemplateColumns: '240px 330px 1fr',
+    gap: '20px',
+    minHeight: '640px',
   },
-
-  /* Left Sidebar */
   sidebar: {
-    borderRight: '1px solid #E5E7EB',
-    padding: '18px 14px',
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #ECEAE4',
+    borderRadius: '14px',
+    padding: '20px 16px',
     display: 'flex',
     flexDirection: 'column',
-    backgroundColor: '#FFFFFF',
+    justifyContent: 'space-between',
+    boxShadow: '0 4px 16px rgba(15, 23, 42, 0.03)',
   },
   brandRow: {
     display: 'flex',
     alignItems: 'center',
-    gap: '8px',
+    gap: '10px',
     marginBottom: '16px',
-    paddingLeft: '4px',
   },
-  brandMark: {
-    width: '28px',
-    height: '28px',
-    borderRadius: '8px',
-    backgroundColor: '#2563EB',
+  brandBadge: {
+    width: '34px',
+    height: '34px',
+    borderRadius: '10px',
+    backgroundColor: '#16302B',
     color: '#FFFFFF',
-    fontWeight: 800,
-    fontSize: '15px',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
+    display: 'grid',
+    placeItems: 'center',
+    fontWeight: 700,
+    fontSize: '16px',
   },
-  brandText: {
+  brandName: {
     fontSize: '18px',
-    fontWeight: 800,
-    color: '#0F172A',
-    letterSpacing: '-0.3px',
+    fontWeight: 700,
+    color: '#16302B',
   },
   browseBtn: {
+    display: 'block',
     width: '100%',
-    padding: '8px 10px',
-    borderRadius: '8px',
-    border: '1px solid #93C5FD',
+    textAlign: 'center',
+    padding: '10px 12px',
+    borderRadius: '10px',
+    border: '1px solid #F26419',
+    color: '#E65100',
     backgroundColor: '#FFFFFF',
-    color: '#2563EB',
-    fontWeight: 600,
     fontSize: '13px',
-    cursor: 'pointer',
-    marginBottom: '20px',
+    fontWeight: 600,
+    textDecoration: 'none',
+    boxSizing: 'border-box',
+    marginBottom: '22px',
   },
-  navSectionLabel: {
+  sectionLabel: {
     fontSize: '11px',
     fontWeight: 700,
-    color: '#94A3B8',
-    textTransform: 'uppercase',
-    letterSpacing: '0.5px',
-    paddingLeft: '8px',
-    marginBottom: '8px',
+    letterSpacing: '0.06em',
+    color: '#64748B',
+    textAlign: 'center',
+    marginBottom: '12px',
   },
-  navActivePill: {
+  sideNav: {
     display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: '#3B82F6',
-    color: '#FFFFFF',
+    flexDirection: 'column',
+    gap: '6px',
+  },
+  sideNavItem: {
+    width: '100%',
+    border: 'none',
+    backgroundColor: 'transparent',
+    color: '#16302B',
+    borderRadius: '10px',
     padding: '10px 12px',
-    borderRadius: '8px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     fontSize: '14px',
     fontWeight: 600,
-    marginBottom: '8px',
+    cursor: 'pointer',
+  },
+  sideNavItemActive: {
+    backgroundColor: '#F26419',
+    color: '#FFFFFF',
+    boxShadow: '0 4px 12px rgba(242, 100, 25, 0.22)',
+  },
+  badge: {
+    minWidth: '22px',
+    height: '22px',
+    borderRadius: '999px',
+    backgroundColor: '#FCE8D9',
+    color: '#E65100',
+    fontSize: '12px',
+    fontWeight: 700,
+    display: 'grid',
+    placeItems: 'center',
+    padding: '0 6px',
+    boxSizing: 'border-box',
   },
   badgeActive: {
-    backgroundColor: '#FFFFFF',
-    color: '#2563EB',
-    fontSize: '11px',
-    fontWeight: 700,
-    padding: '2px 7px',
-    borderRadius: '999px',
+    backgroundColor: 'rgba(255, 255, 255, 0.25)',
+    color: '#FFFFFF',
   },
-  navSubItem: {
-    display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: '8px 12px',
-    border: 'none',
-    backgroundColor: 'transparent',
-    borderRadius: '6px',
+  countText: {
     fontSize: '13px',
-    cursor: 'pointer',
-    textAlign: 'left',
-  },
-  badgeMuted: {
-    backgroundColor: '#F1F5F9',
     color: '#64748B',
-    fontSize: '11px',
     fontWeight: 600,
-    padding: '2px 7px',
-    borderRadius: '999px',
   },
   sidebarFooter: {
-    marginTop: 'auto',
-    borderTop: '1px solid #F1F5F9',
-    paddingTop: '12px',
     display: 'flex',
     flexDirection: 'column',
-    gap: '4px',
+    gap: '10px',
+    paddingTop: '16px',
+    borderTop: '1px solid #F1EFE9',
   },
   footerLink: {
-    textAlign: 'left',
-    backgroundColor: 'transparent',
-    border: 'none',
-    color: '#475569',
-    fontSize: '13px',
+    textDecoration: 'none',
+    color: '#16302B',
+    fontSize: '14px',
     fontWeight: 500,
-    padding: '6px 8px',
-    borderRadius: '6px',
-    cursor: 'pointer',
+    padding: '2px 4px',
   },
-
-  /* Middle Conversation Pane */
-  listPane: {
-    borderRight: '1px solid #E5E7EB',
+  inboxCard: {
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #ECEAE4',
+    borderRadius: '14px',
+    padding: '20px 16px',
     display: 'flex',
     flexDirection: 'column',
-    backgroundColor: '#FFFFFF',
-    overflow: 'hidden',
+    gap: '14px',
+    boxShadow: '0 4px 16px rgba(15, 23, 42, 0.03)',
   },
-  listHeader: {
-    padding: '18px 16px 10px',
+  inboxHeader: {
     display: 'flex',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    justifyContent: 'space-between',
   },
-  listTitle: {
+  inboxTitle: {
     margin: 0,
-    fontSize: '16px',
+    fontSize: '20px',
     fontWeight: 700,
-    color: '#1E293B',
+    color: '#0F172A',
   },
-  filterTag: {
+  filterBtn: {
+    border: '1px solid #D6D9E0',
+    backgroundColor: '#FFFFFF',
+    color: '#16302B',
+    borderRadius: '999px',
+    padding: '6px 14px',
     fontSize: '12px',
     fontWeight: 600,
-    color: '#475569',
-    border: '1px solid #CBD5E1',
-    borderRadius: '999px',
-    padding: '3px 10px',
-  },
-  searchRow: {
-    padding: '0 16px 12px',
+    cursor: 'pointer',
   },
   searchInput: {
     width: '100%',
-    padding: '8px 12px',
-    borderRadius: '8px',
-    border: '1px solid #D1D5DB',
+    height: '40px',
+    borderRadius: '10px',
+    border: '1px solid #D6D9E0',
+    padding: '0 12px',
     fontSize: '13px',
+    color: '#0F172A',
+    backgroundColor: '#FAF9F6',
     boxSizing: 'border-box',
     outline: 'none',
   },
-  convScroll: {
-    flex: 1,
-    overflowY: 'auto',
-    padding: '0 12px 12px',
+  threadList: {
     display: 'flex',
     flexDirection: 'column',
     gap: '10px',
   },
-  convCard: {
-    border: '1px solid #E5E7EB',
-    borderRadius: '10px',
-    padding: '12px',
+  threadItem: {
+    width: '100%',
+    textAlign: 'left',
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #ECEAE4',
+    borderRadius: '12px',
+    padding: '14px',
     cursor: 'pointer',
-    transition: 'background-color 0.15s ease',
   },
-  convCardTop: {
+  threadItemActive: {
+    border: '1.5px solid #F26419',
+    backgroundColor: '#FFF9F5',
+  },
+  threadTop: {
     display: 'flex',
     alignItems: 'center',
     gap: '10px',
     marginBottom: '6px',
   },
-  avatarCircle: {
-    width: '30px',
-    height: '30px',
-    borderRadius: '8px',
-    color: '#FFFFFF',
-    fontSize: '11px',
+  avatar: {
+    width: '26px',
+    height: '26px',
+    borderRadius: '6px',
+    backgroundColor: '#FCE8D9',
+    color: '#E65100',
+    fontSize: '13px',
     fontWeight: 700,
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
+    display: 'grid',
+    placeItems: 'center',
   },
-  convTitleWrap: {
-    minWidth: 0,
-  },
-  convName: {
+  threadName: {
     fontSize: '14px',
     fontWeight: 700,
     color: '#0F172A',
-    whiteSpace: 'nowrap',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
   },
-  convListing: {
-    fontSize: '11px',
-    color: '#2563EB',
-    fontWeight: 500,
-  },
-  convPreview: {
-    fontSize: '12.5px',
-    color: '#475569',
-    marginBottom: '8px',
-    whiteSpace: 'nowrap',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-  },
-  convMetaRow: {
-    display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    fontSize: '11px',
-  },
-  convSenderLabel: {
-    color: '#2563EB',
-    fontWeight: 600,
-  },
-  convDate: {
-    color: '#64748B',
-  },
-  emptyBox: {
-    textAlign: 'center',
-    padding: '24px 12px',
-  },
-  emptyText: {
-    color: '#64748B',
+  threadPreview: {
     fontSize: '13px',
-    margin: '0 0 10px',
-    textAlign: 'center',
+    color: '#334155',
+    marginBottom: '8px',
   },
-  emptyActionBtn: {
-    backgroundColor: '#3B82F6',
-    color: '#FFFFFF',
-    border: 'none',
-    borderRadius: '6px',
-    padding: '7px 14px',
+  threadMeta: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     fontSize: '12px',
-    fontWeight: 600,
-    cursor: 'pointer',
   },
-
-  /* Right Chat Pane */
-  chatPane: {
+  threadTag: {
+    color: '#E65100',
+    fontWeight: 600,
+  },
+  threadTime: {
+    color: '#64748B',
+  },
+  chatCard: {
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #ECEAE4',
+    borderRadius: '14px',
+    padding: '20px',
     display: 'flex',
     flexDirection: 'column',
-    backgroundColor: '#F8FAFC',
-    overflow: 'hidden',
+    justifyContent: 'space-between',
+    boxShadow: '0 4px 16px rgba(15, 23, 42, 0.03)',
   },
   chatHeader: {
-    padding: '16px 20px',
-    borderBottom: '1px solid #E5E7EB',
-    backgroundColor: '#FFFFFF',
-    display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+    textAlign: 'center',
+    paddingBottom: '14px',
+    borderBottom: '1px solid #F1EFE9',
   },
-  chatHeaderTitle: {
-    fontSize: '16px',
+  chatTitle: {
+    margin: 0,
+    fontSize: '20px',
     fontWeight: 700,
     color: '#0F172A',
   },
-  chatHeaderSub: {
+  listingId: {
+    marginTop: '4px',
     fontSize: '12px',
     color: '#64748B',
-    marginTop: '2px',
   },
-  messagesScroll: {
+  messagesArea: {
     flex: 1,
-    overflowY: 'auto',
-    padding: '18px 20px',
+    padding: '18px 4px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '14px',
+  },
+  datePill: {
+    alignSelf: 'center',
+    padding: '4px 14px',
+    borderRadius: '999px',
+    backgroundColor: '#F3F1EC',
+    color: '#64748B',
+    fontSize: '12px',
+    fontWeight: 600,
+  },
+  messagesStack: {
     display: 'flex',
     flexDirection: 'column',
     gap: '12px',
   },
-  centerEmpty: {
-    margin: 'auto',
-    color: '#64748B',
-    fontSize: '13px',
-    textAlign: 'center',
+  bubble: {
+    maxWidth: '72%',
+    padding: '12px 16px',
+    borderRadius: '12px',
+    fontSize: '14px',
+    lineHeight: 1.4,
   },
-  datePillWrap: {
-    display: 'flex',
-    justifyContent: 'center',
+  bubbleOther: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#F6F4EF',
+    color: '#0F172A',
+    border: '1px solid #ECEAE4',
+  },
+  bubbleMe: {
+    alignSelf: 'flex-end',
+    backgroundColor: '#F26419',
+    color: '#FFFFFF',
+  },
+  bubbleText: {
     marginBottom: '6px',
   },
-  datePill: {
-    backgroundColor: '#E2E8F0',
-    color: '#475569',
+  bubbleTime: {
     fontSize: '11px',
-    fontWeight: 600,
-    padding: '4px 12px',
-    borderRadius: '6px',
-  },
-  incomingCard: {
-    alignSelf: 'flex-start',
-    backgroundColor: '#FFFFFF',
-    border: '1px solid #E2E8F0',
-    borderRadius: '10px',
-    padding: '12px 14px',
-    maxWidth: '72%',
-    boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)',
-    wordBreak: 'break-word',
-  },
-  outgoingCard: {
-    alignSelf: 'flex-end',
-    backgroundColor: '#FFFFFF',
-    border: '1px solid #BFDBFE',
-    borderRadius: '10px',
-    maxWidth: '72%',
-    overflow: 'hidden',
-    boxShadow: '0 1px 3px rgba(37, 99, 235, 0.08)',
-    wordBreak: 'break-word',
-  },
-  outgoingHeader: {
-    backgroundColor: '#3B82F6',
-    color: '#FFFFFF',
-    padding: '6px 12px',
-    display: 'flex',
-    alignItems: 'center',
-    gap: '8px',
-    fontSize: '12px',
-    fontWeight: 600,
-  },
-  outgoingAvatar: {
-    width: '20px',
-    height: '20px',
-    borderRadius: '50%',
-    backgroundColor: '#FFFFFF',
-    color: '#2563EB',
-    fontSize: '10px',
-    fontWeight: 800,
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  outgoingName: {
-    fontSize: '12px',
-    fontWeight: 600,
-  },
-  outgoingBody: {
-    padding: '10px 14px',
-  },
-  msgText: {
-    fontSize: '14px',
-    color: '#1E293B',
-    lineHeight: 1.45,
-    whiteSpace: 'pre-wrap',
-  },
-  msgTime: {
-    fontSize: '11px',
-    color: '#64748B',
-    marginTop: '6px',
     textAlign: 'right',
   },
-
-  /* Attachment Styles */
-  attachmentImageLink: {
-    display: 'inline-flex',
-    flexDirection: 'column',
-    gap: '4px',
-    marginTop: '8px',
-    textDecoration: 'none',
-  },
-  attachmentImage: {
-    maxWidth: '220px',
-    maxHeight: '180px',
-    borderRadius: '8px',
-    border: '1px solid #E2E8F0',
-    objectFit: 'cover',
-  },
-  attachmentCaption: {
-    fontSize: '11px',
-    color: '#2563EB',
-  },
-  attachmentFileCard: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: '8px',
-    marginTop: '8px',
-    padding: '8px 10px',
-    borderRadius: '8px',
-    border: '1px solid #CBD5E1',
-    backgroundColor: '#F8FAFC',
-    textDecoration: 'none',
-    color: '#0F172A',
-  },
-  attachmentFileName: {
-    fontSize: '12px',
-    fontWeight: 600,
-    whiteSpace: 'nowrap',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    maxWidth: '180px',
-  },
-  attachmentFileSize: {
-    fontSize: '11px',
-    color: '#64748B',
-  },
-
-  /* Bottom Composer */
-  composerOuter: {
-    padding: '12px 16px 16px',
-    backgroundColor: '#F8FAFC',
-  },
-  composerBox: {
-    border: '1.5px solid #60A5FA',
-    borderRadius: '10px',
+  composer: {
+    border: '1.5px solid #F26419',
+    borderRadius: '12px',
+    padding: '12px',
     backgroundColor: '#FFFFFF',
-    padding: '10px 12px',
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '8px',
   },
-  composerToolbar: {
+  composerTools: {
     display: 'flex',
+    gap: '8px',
+    marginBottom: '10px',
     flexWrap: 'wrap',
-    gap: '8px',
   },
-  toolbarBtn: {
-    border: '1px solid #93C5FD',
-    backgroundColor: '#EFF6FF',
-    color: '#2563EB',
-    borderRadius: '6px',
-    padding: '4px 10px',
+  toolBtn: {
+    border: '1px solid #D6D9E0',
+    backgroundColor: '#FAF9F6',
+    color: '#16302B',
+    borderRadius: '8px',
+    padding: '6px 12px',
     fontSize: '12px',
     fontWeight: 600,
     cursor: 'pointer',
   },
-  pendingChip: {
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: '10px',
-    alignSelf: 'flex-start',
-    padding: '4px 10px',
-    borderRadius: '999px',
-    backgroundColor: '#F1F5F9',
-    border: '1px solid #CBD5E1',
-    fontSize: '12px',
-    color: '#334155',
-  },
-  pendingText: {
-    maxWidth: '300px',
-    whiteSpace: 'nowrap',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-  },
-  removeChipBtn: {
-    border: 'none',
-    background: 'transparent',
-    color: '#DC2626',
-    fontWeight: 700,
-    fontSize: '14px',
-    lineHeight: 1,
-    cursor: 'pointer',
-    padding: 0,
-  },
-  templatesRow: {
-    display: 'flex',
-    flexWrap: 'wrap',
-    gap: '6px',
-  },
-  templateChip: {
-    border: '1px solid #CBD5E1',
-    backgroundColor: '#F8FAFC',
-    color: '#334155',
-    borderRadius: '999px',
-    padding: '4px 10px',
-    fontSize: '11.5px',
-    cursor: 'pointer',
-  },
-  composerInput: {
+  textarea: {
     width: '100%',
     border: 'none',
     outline: 'none',
@@ -1150,22 +625,24 @@ const styles: Record<string, React.CSSProperties> = {
   },
   composerFooter: {
     display: 'flex',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: '8px',
   },
   charCount: {
-    fontSize: '11px',
-    color: '#94A3B8',
+    fontSize: '12px',
+    color: '#64748B',
   },
   sendBtn: {
-    backgroundColor: '#3B82F6',
-    color: '#FFFFFF',
     border: 'none',
-    borderRadius: '6px',
-    padding: '6px 14px',
-    fontSize: '12.5px',
-    fontWeight: 600,
+    borderRadius: '8px',
+    backgroundColor: '#F26419',
+    color: '#FFFFFF',
+    padding: '8px 18px',
+    fontSize: '13px',
+    fontWeight: 700,
     cursor: 'pointer',
+    boxShadow: '0 4px 12px rgba(242, 100, 25, 0.24)',
   },
 };
 

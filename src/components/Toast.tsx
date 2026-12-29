@@ -8,13 +8,11 @@ interface ToastProps {
 
 const Toast: React.FC<ToastProps> = ({ message, type, onClose }) => {
   useEffect(() => {
-    const timer = setTimeout(onClose, 3000);
-    return () => clearTimeout(timer);
+    const timer = window.setTimeout(onClose, 3500);
+    return () => window.clearTimeout(timer);
   }, [onClose]);
 
-  const bg = type === 'success' ? '#D1E7DD' : '#F8D7DA';
-  const color = type === 'success' ? '#0F5132' : '#842029';
-  const border = type === 'success' ? '#BADBCC' : '#F5C2C7';
+  const isSuccess = type === 'success';
 
   return (
     <div
@@ -22,32 +20,39 @@ const Toast: React.FC<ToastProps> = ({ message, type, onClose }) => {
         position: 'fixed',
         top: '20px',
         right: '20px',
-        zIndex: 1000,
-        backgroundColor: bg,
-        color,
-        border: `1px solid ${border}`,
-        borderRadius: '6px',
-        padding: '12px 18px',
-        fontSize: '14px',
-        fontWeight: 600,
-        boxShadow: '0 4px 12px rgba(0,0,0,0.12)',
+        zIndex: 100,
         display: 'flex',
         alignItems: 'center',
         gap: '12px',
+        maxWidth: '380px',
+        padding: '12px 16px',
+        borderRadius: '12px',
+        border: `1px solid ${isSuccess ? '#A7F3D0' : '#FECACA'}`,
+        backgroundColor: isSuccess ? '#ECFDF5' : '#FEF2F2',
+        color: isSuccess ? '#047857' : '#DC2626',
+        fontSize: '13px',
+        fontWeight: 600,
+        boxShadow: '0 10px 24px rgba(15, 23, 42, 0.12)',
       }}
+      role="alert"
     >
-      <span>{message}</span>
+      <span style={{ flex: 1, lineHeight: 1.4 }}>{message}</span>
       <button
+        type="button"
         onClick={onClose}
+        aria-label="Close notification"
         style={{
           border: 'none',
           background: 'transparent',
-          color,
-          cursor: 'pointer',
+          color: 'inherit',
+          fontSize: '16px',
           fontWeight: 700,
+          cursor: 'pointer',
+          padding: 0,
+          lineHeight: 1,
         }}
       >
-        ✕
+        ×
       </button>
     </div>
   );
